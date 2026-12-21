@@ -128,8 +128,8 @@ export default function AdminHeader({ onToggleSidebar }: AdminHeaderProps) {
               <span className={styles.userRole}>{user?.role_id || 'Admin'}</span>
             </div>
             <button 
-              onClick={() => {
-                logout();
+              onClick={async () => {
+                await logout();
                 if (typeof window !== 'undefined') {
                   window.location.href = '/login';
                 }

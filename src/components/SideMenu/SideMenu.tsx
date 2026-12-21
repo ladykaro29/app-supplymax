@@ -3,6 +3,7 @@
 import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { useAppContext } from '@/context/AppContext';
+import { hasPermission } from '@/lib/rbac';
 import styles from './SideMenu.module.css';
 
 export default function SideMenu() {
@@ -20,9 +21,9 @@ export default function SideMenu() {
   if (!isMenuOpen) return null;
 
   const role = (user?.role_id || '').toLowerCase().trim();
-  const isAdmin = ['admin', 'administrador', 'subgerente'].includes(role);
+  const isAdmin = hasPermission(user?.role_id, 'admin:access');
   const isCoach = role === 'coach';
-  const isInfluencer = role === 'influencer';
+  const isInfluencer = role === 'influencer' || role === 'afiliado';
 
   return (
     <>

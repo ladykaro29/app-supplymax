@@ -2,14 +2,9 @@
 
 echo "=== SupplyMax Production Startup ==="
 
-# Define paths
-PRISMA_CLI="./node_modules/prisma/build/index.js"
-SCHEMA_PATH="./prisma/schema.prisma"
+export DATABASE_URL="${DATABASE_URL:-file:/app/prisma/dev.db}"
 
-# Canonical DB path
-export DATABASE_URL="file:/app/prisma/dev.db"
-
-# Defensively remove leaked env files if any
+# Defensively remove leaked env files if any exist in the container image
 for f in /app/.env /app/.env.production /app/.env.development /app/.env.local; do
   if [ -f "$f" ]; then
     echo "[STARTUP] Removing leaked env file: $f"
@@ -20,51 +15,53 @@ done
 echo "Working directory: $(pwd)"
 echo "Target DB: $DATABASE_URL"
 
-# Ensure the parent directory exists
-mkdir -p /app/prisma || true
+# Ensure data and private storage directories exist
+mkdir -p /app/prisma /app/public/uploads /app/storage/private/receipts /app/storage/private/applications || true
 
-# Try db push defensively if CLI exists (non-fatal)
-if [ -f "$PRISMA_CLI" ]; then
-  echo "Pushing schema to $DATABASE_URL (best-effort)..."
-  node "$PRISMA_CLI" db push --schema="$SCHEMA_PATH" --accept-data-loss || true
-fi
-
-# Run seed script defensively
-if [ -f ./scripts/seed.js ]; then
-  echo "Running compiled seed script..."
+# Note: Additive schema updates (Session, AuditLog, Order.paymentProofUrl) are also
+# created idempotently by src/lib/dbInit.ts without ever using --accept-data-loss.
+if [ -f ./scripts/seed.js ] && [ "${RUN_SEED_ON_BOOT:-false}" = "true" ]; then
+  echo "Running compiled seed script (RUN_SEED_ON_BOOT=true)..."
   node ./scripts/seed.js || true
-elif [ -f prisma/seed.js ]; then
-  echo "Running prisma/seed.js..."
-  node prisma/seed.js || true
 fi
 
-# Defensive admin ensure
-echo "Ensuring admin user..."
-node -e "
+# Optional bootstrap admin ONLY when explicitly provided via environment variables
+# and NO Admin account exists yet. Passwords are NEVER hardcoded in scripts.
+if [ -n "${BOOTSTRAP_ADMIN_EMAIL:-}" ] && [ -n "${BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
+  node -e "
+const crypto = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 (async () => {
+  const p = new PrismaClient();
   try {
-    const p = new PrismaClient();
-    await p.user.deleteMany({ where: { email: 'admin@supplymax.com' } });
-    await p.user.upsert({
-      where: { email: 'admin@supplymax.app' },
-      update: { password: '123Suppli', role_id: 'Admin', status: 'Active', name: 'Admin Supplymax' },
-      create: {
-        name: 'Admin Supplymax',
-        email: 'admin@supplymax.app',
-        password: '123Suppli',
-        role_id: 'Admin',
-        status: 'Active'
-      }
-    });
-    console.log('[STARTUP] Admin ensured.');
-    await p.\$disconnect();
+    const existingAdmin = await p.user.findFirst({ where: { role_id: 'Admin' } });
+    if (!existingAdmin) {
+      const salt = crypto.randomBytes(16).toString('hex');
+      const derived = await new Promise((res, rej) =>
+        crypto.scrypt(process.env.BOOTSTRAP_ADMIN_PASSWORD, Buffer.from(salt, 'hex'), 64, { N: 16384, r: 8, p: 1, maxmem: 64*1024*1024 }, (e, k) => e ? rej(e) : res(k))
+      );
+      const hash = 'scrypt\$16384\$8\$1\$' + salt + '\$' + derived.toString('hex');
+      await p.user.upsert({
+        where: { email: process.env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase().trim() },
+        update: {},
+        create: {
+          name: 'Admin Supplymax',
+          email: process.env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase().trim(),
+          password: hash,
+          role_id: 'Admin',
+          status: 'Active'
+        }
+      });
+      console.log('[STARTUP] Bootstrap admin account initialized.');
+    }
   } catch (e) {
-    console.warn('[STARTUP] Admin ensure notice:', e ? e.message : e);
+    console.warn('[STARTUP] Bootstrap admin notice:', e ? e.message : e);
+  } finally {
+    await p.\$disconnect();
   }
 })();
 " || true
+fi
 
-# Start the application
 echo "Starting Next.js server on port ${PORT:-3000}..."
 exec node server.js

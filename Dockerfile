@@ -10,30 +10,22 @@ RUN npm ci --include=dev
 # Copy source code
 COPY . .
 
-# --- CRITICAL BUILD-TIME SETUP ---
+# --- BUILD-TIME SETUP ---
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# Strip any .env files that may have leaked into the build context.
-# Prisma CLI auto-loads .env which would override the DATABASE_URL we
-# set below, causing seed/db-push to target the wrong file.
-RUN rm -f .env .env.local .env.production .env.development && \
-    echo "Build context env state:" && ls -la .env* 2>&1 || true
+# Strip any leaked .env files defensively
+RUN rm -f .env .env.local .env.production .env.development
 
-# 1. Generate Prisma Client for the Alpine target
+# 1. Generate Prisma Client for Alpine target
 RUN npx prisma generate
 
-# 2. Create the production database with correct schema AT BUILD TIME
-# IMPORTANT: We hardcode ENV (not ARG) so Easypanel/Coolify cannot override it.
-# The canonical database file is ALWAYS dev.db — any platform-injected
-# DATABASE_URL that also points to dev.db will be consistent.
+# 2. Build-time empty schema DB (additive only; never use --accept-data-loss)
 ENV DATABASE_URL="file:/app/prisma/dev.db"
+RUN npx prisma db push
 
-RUN echo "Building with DATABASE_URL=$DATABASE_URL" && \
-    npx prisma db push --accept-data-loss
-
-# 3. Compile and run seed to populate the build-time DB
+# 3. Compile seed script for optional first-boot seeding
 RUN npx esbuild prisma/seed.ts --bundle --platform=node --outfile=scripts/seed.js --external:@prisma/client
-RUN cp scripts/seed.js prisma/seed.js && node scripts/seed.js
+RUN cp scripts/seed.js prisma/seed.js
 
 # 4. Build the Next.js project
 RUN npm run build
@@ -44,39 +36,38 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-
-# Canonical DB path — must match build stage exactly.
 ENV DATABASE_URL="file:/app/prisma/dev.db"
 
 # Security: run as non-root
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
-# Assets
+# Public assets
 COPY --from=builder /app/public ./public
 
 # Standalone output
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
-# Prisma: copy the entire prisma directory which contains the BUILT database
+# Prisma artifacts (keep backup copy of schema outside /app/prisma volume mount)
 COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=nextjs:nodejs /app/prisma/schema.prisma ./prisma-schema/schema.prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/prisma ./node_modules/prisma
 
-# Copy scripts directory (including compiled seed.js and start.sh)
+# Scripts
 COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 RUN chmod +x ./scripts/start.sh
 
-# Ensure the nextjs user can write to the prisma dir, public uploads and node_modules
+# Create public uploads and PRIVATE storage (outside public/) with proper ownership
 USER root
-RUN mkdir -p /app/public/uploads && chown -R nextjs:nodejs /app/prisma /app/public /app/node_modules
+RUN mkdir -p /app/public/uploads /app/storage/private/receipts /app/storage/private/applications \
+    && chown -R nextjs:nodejs /app/prisma /app/public /app/storage /app/node_modules
 USER nextjs
 
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-# Start using the wrapper script to ensure runtime DB schema synchronization
 CMD ["sh", "./scripts/start.sh"]

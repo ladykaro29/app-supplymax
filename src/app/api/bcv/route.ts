@@ -15,9 +15,9 @@ const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 async function fetchFromBCV(): Promise<{ rate: number; date: string; formatted: string } | null> {
   return new Promise((resolve) => {
     try {
+      // SECURITY: Standard TLS certificate validation enabled (no rejectUnauthorized: false)
       const agent = new https.Agent({
-        rejectUnauthorized: false,
-        ciphers: 'DEFAULT@SECLEVEL=0',
+        rejectUnauthorized: true,
       });
 
       const req = https.get(

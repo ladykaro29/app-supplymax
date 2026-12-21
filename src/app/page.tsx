@@ -2,6 +2,7 @@ import React from 'react';
 import Header from '@/components/Header/Header';
 import Footer from '@/components/Footer/Footer';
 import prisma from '@/lib/prisma';
+import { ensureDatabaseSchema } from '@/lib/dbInit';
 import HomeClient from './HomeClient';
 
 export const dynamic = 'force-dynamic';
@@ -88,6 +89,7 @@ export default async function Home() {
   let reviews: any[] = [];
 
   try {
+    await ensureDatabaseSchema();
     // Fetch featured products from DB (Supplements)
     featuredProducts = await prisma.product.findMany({
       where: { isFeatured: true, NOT: { category: 'Ropa' } },

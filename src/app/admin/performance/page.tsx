@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState, useEffect } from 'react';
 import { useAppContext } from '@/context/AppContext';
+import AdminAiAssistant from '@/components/AdminAiAssistant/AdminAiAssistant';
 import styles from './Performance.module.css';
 import Link from 'next/link';
 
@@ -472,6 +473,11 @@ export default function PerformancePage() {
             </span>
           </div>
         </div>
+
+        {/* ========================================================
+            AI FINANCIAL ANALYST
+            ======================================================== */}
+        <AdminAiAssistant />
 
         {/* ========================================================
             CAPTURES 1 & 2: TRANSACTIONS FEED

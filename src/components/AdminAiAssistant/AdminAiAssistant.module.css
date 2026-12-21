@@ -1,0 +1,234 @@
+.card {
+  margin: 24px 0 32px;
+  padding: 24px;
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(0, 209, 255, 0.1) 0%, transparent 45%),
+    radial-gradient(circle at 100% 100%, rgba(168, 85, 247, 0.12) 0%, transparent 48%),
+    rgba(16, 18, 28, 0.88);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(16px);
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.titleBlock h3 {
+  margin: 6px 0 4px;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.titleBlock p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #9ca3af;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 1px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.18);
+  border: 1px solid rgba(168, 85, 247, 0.4);
+  color: #e9d5ff;
+}
+
+.modelPill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 209, 255, 0.12);
+  border: 1px solid rgba(0, 209, 255, 0.3);
+  color: #7ee8ff;
+}
+
+.presetsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.presetBtn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e5e7eb;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.presetBtn:hover:not(:disabled) {
+  background: rgba(0, 209, 255, 0.14);
+  border-color: rgba(0, 209, 255, 0.4);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.presetBtnActive {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(168, 85, 247, 0.55);
+  color: #ffffff;
+}
+
+.presetBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.queryForm {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.queryInput {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(6, 8, 14, 0.7);
+  color: #ffffff;
+  font-size: 0.88rem;
+}
+
+.queryInput:focus {
+  outline: none;
+  border-color: rgba(0, 209, 255, 0.55);
+}
+
+.analyzeBtn {
+  padding: 11px 22px;
+  border-radius: 12px;
+  border: none;
+  background: linear-gradient(135deg, #00d1ff 0%, #8b5cf6 100%);
+  color: #05070c;
+  font-weight: 800;
+  font-size: 0.86rem;
+  cursor: pointer;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.analyzeBtn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.analyzeBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.loadingBox {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(0, 209, 255, 0.08);
+  border: 1px solid rgba(0, 209, 255, 0.25);
+  color: #cbd5e1;
+  font-size: 0.86rem;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: #00d1ff;
+  animation: aiSpin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes aiSpin {
+  to { transform: rotate(360deg); }
+}
+
+.errorBox {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 0.85rem;
+}
+
+.resultBox {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(7, 9, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e5e7eb;
+  font-size: 0.89rem;
+  line-height: 1.55;
+}
+
+.warningBox {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+
+.analysisParagraph {
+  margin: 0 0 8px 0;
+}
+
+.analysisParagraph:last-child {
+  margin-bottom: 0;
+}
+
+.analysisParagraph strong,
+.bulletLine strong {
+  color: #00e5ff;
+}
+
+.bulletLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.bulletDot {
+  color: #a855f7;
+  font-weight: 900;
+  line-height: 1.5;
+}
+
+.spacer {
+  height: 6px;
+}
+
+@media (max-width: 640px) {
+  .card {
+    padding: 18px;
+  }
+
+  .queryInput {
+    font-size: 16px;
+  }
+
+  .analyzeBtn {
+    width: 100%;
+  }
+}

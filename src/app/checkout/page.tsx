@@ -4,8 +4,22 @@ import React, { useState, useEffect } from 'react';
 import Header from '@/components/Header/Header';
 import Footer from '@/components/Footer/Footer';
 import { useAppContext } from '@/context/AppContext';
+import { PAGO_MOVIL_CONFIG } from '@/lib/pagoMovilConfig';
 import styles from './Checkout.module.css';
 import { useRouter } from 'next/navigation';
+
+interface ReceiptScanResult {
+  status: 'VERIFIED' | 'SUSPICIOUS' | 'REJECTED' | 'UNAVAILABLE';
+  confidence?: number;
+  bankOrigin?: string | null;
+  reference?: string | null;
+  amountVes?: number | null;
+  recipientMatches?: boolean | null;
+  amountMatches?: boolean | null;
+  duplicateRefDetected?: boolean;
+  warnings?: string[];
+  summary?: string;
+}
 
 export default function CheckoutPage() {
   const {
@@ -63,6 +77,10 @@ export default function CheckoutPage() {
   // Payment & Discount State
   const [paymentRef, setPaymentRef] = useState('');
   const [fileUploaded, setFileUploaded] = useState(false);
+  const [paymentProofUrl, setPaymentProofUrl] = useState<string | null>(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [receiptVerification, setReceiptVerification] = useState<ReceiptScanResult | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [discountCode, setDiscountCode] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState<{ val: number; type: string } | null>(null);
   const [isValidating, setIsValidating] = useState(false);
@@ -241,6 +259,84 @@ export default function CheckoutPage() {
     }
   };
 
+  const copyToClipboard = async (fieldKey: string, value: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedField(fieldKey);
+      setTimeout(() => {
+        setCopiedField((prev) => (prev === fieldKey ? null : prev));
+      }, 2000);
+    } catch {
+      alert('No se pudo copiar automáticamente. Selecciona el dato manualmente.');
+    }
+  };
+
+  const handleReceiptUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!user) {
+      alert('Inicia sesión o regístrate antes de subir tu comprobante de pago.');
+      e.target.value = '';
+      return;
+    }
+
+    setUploadingProof(true);
+    setReceiptVerification(null);
+    try {
+      const formData = new FormData();
+      formData.append('receipt', file);
+      formData.append('expectedAmountVes', finalTotalInVES.toFixed(2));
+      formData.append('expectedAmountUsd', finalTotal.toFixed(2));
+
+      const res = await fetch('/api/orders/receipt', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+
+      if (data?.verification) {
+        setReceiptVerification(data.verification);
+      }
+
+      if (!res.ok || !data?.url) {
+        setPaymentProofUrl(null);
+        setFileUploaded(false);
+        if (res.status !== 422) {
+          alert(data?.error || 'No se pudo subir el comprobante.');
+        }
+        return;
+      }
+
+      setPaymentProofUrl(data.url);
+      setFileUploaded(true);
+
+      // Autofill bank reference if Gemini read it and input is still empty
+      if (data?.verification?.reference && !paymentRef.trim()) {
+        setPaymentRef(String(data.verification.reference));
+      }
+    } catch (err: any) {
+      setPaymentProofUrl(null);
+      setFileUploaded(false);
+      alert(err?.message || 'Error al subir y verificar el comprobante de pago.');
+    } finally {
+      setUploadingProof(false);
+      e.target.value = '';
+    }
+  };
+
   // Order submission
   const handleOrder = async () => {
     if (!user) {
@@ -275,6 +371,8 @@ export default function CheckoutPage() {
         referralCode: discountCode,
         agency: shippingInfo,
         paymentRef: paymentRef.trim() || (fileUploaded ? 'COMPROBANTE SUBIDO' : 'VERIFICACIÓN PENDIENTE'),
+        ...(paymentProofUrl ? { paymentProofUrl } : {}),
+        ...(receiptVerification ? { aiVerification: receiptVerification } : {}),
         total: finalTotal,
         totalVes: finalTotalInVES,
         bcvRate: activeRate,
@@ -776,18 +874,69 @@ export default function CheckoutPage() {
               </div>
 
               <div className={styles.bankData}>
-                <p>
-                  <strong>Pago Móvil:</strong> Banesco (0134)
-                </p>
-                <p>
-                  <strong>Teléfono:</strong> 0414-7221133
-                </p>
-                <p>
-                  <strong>RIF:</strong> J-50428912-3
-                </p>
-                <p>
-                  <strong>Beneficiario:</strong> Inversiones SupplyMax C.A.
-                </p>
+                <div className={styles.bankDataHeader}>
+                  <span>📲 DATOS OFICIALES PAGO MÓVIL</span>
+                  <button
+                    type="button"
+                    className={`${styles.copyAllBtn} ${copiedField === 'all' ? styles.copiedBtn : ''}`}
+                    onClick={() =>
+                      copyToClipboard(
+                        'all',
+                        `Pago Móvil SupplyMax\nBanco: ${PAGO_MOVIL_CONFIG.bankName} (${PAGO_MOVIL_CONFIG.bankCode})\nTeléfono: ${PAGO_MOVIL_CONFIG.phoneCopy}\nCédula: ${PAGO_MOVIL_CONFIG.rifDisplay}\nBeneficiario: ${PAGO_MOVIL_CONFIG.beneficiary}\nMonto: Bs. ${finalTotalInVES.toFixed(2)}`
+                      )
+                    }
+                  >
+                    {copiedField === 'all' ? '✅ ¡Datos copiados!' : '📋 Copiar todo'}
+                  </button>
+                </div>
+
+                {[
+                  {
+                    key: 'bank',
+                    label: 'Banco',
+                    display: `${PAGO_MOVIL_CONFIG.bankName} (${PAGO_MOVIL_CONFIG.bankCode})`,
+                    copyVal: PAGO_MOVIL_CONFIG.bankCode,
+                  },
+                  {
+                    key: 'phone',
+                    label: 'Teléfono',
+                    display: PAGO_MOVIL_CONFIG.phoneDisplay,
+                    copyVal: PAGO_MOVIL_CONFIG.phoneCopy,
+                  },
+                  {
+                    key: 'rif',
+                    label: 'Cédula / RIF',
+                    display: PAGO_MOVIL_CONFIG.rifDisplay,
+                    copyVal: PAGO_MOVIL_CONFIG.rifCopy,
+                  },
+                  {
+                    key: 'beneficiary',
+                    label: 'Beneficiario',
+                    display: PAGO_MOVIL_CONFIG.beneficiary,
+                    copyVal: PAGO_MOVIL_CONFIG.beneficiary,
+                  },
+                  {
+                    key: 'amountVes',
+                    label: 'Monto exacto (Bs.)',
+                    display: `Bs. ${finalTotalInVES.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                    copyVal: finalTotalInVES.toFixed(2),
+                  },
+                ].map((row) => (
+                  <div key={row.key} className={styles.bankRow}>
+                    <div className={styles.bankRowInfo}>
+                      <span className={styles.bankRowLabel}>{row.label}</span>
+                      <strong className={styles.bankRowValue}>{row.display}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      className={`${styles.copyBtn} ${copiedField === row.key ? styles.copiedBtn : ''}`}
+                      onClick={() => copyToClipboard(row.key, row.copyVal)}
+                      aria-label={`Copiar ${row.label}`}
+                    >
+                      {copiedField === row.key ? '✅ Copiado' : '📋 Copiar'}
+                    </button>
+                  </div>
+                ))}
               </div>
 
               <div className={styles.formGroup} style={{ marginTop: '1.5rem' }}>
@@ -802,13 +951,81 @@ export default function CheckoutPage() {
               </div>
 
               <div className={styles.uploadArea}>
-                <button
-                  type="button"
+                <input
+                  id="checkout-receipt-file"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"
+                  onChange={handleReceiptUpload}
+                  style={{ display: 'none' }}
+                  disabled={uploadingProof}
+                />
+                <label
+                  htmlFor="checkout-receipt-file"
                   className={styles.uploadBtn}
-                  onClick={() => setFileUploaded(!fileUploaded)}
+                  style={{ display: 'inline-block', cursor: uploadingProof ? 'wait' : 'pointer', textAlign: 'center' }}
                 >
-                  {fileUploaded ? '✅ COMPROBANTE LISTO' : 'SUBIR CAPTURA DEL COMPROBANTE (OPCIONAL)'}
-                </button>
+                  {uploadingProof
+                    ? '🤖 ESCANEANDO COMPROBANTE CON GEMINI IA...'
+                    : fileUploaded
+                    ? '✅ COMPROBANTE VERIFICADO Y LISTO (CAMBIAR)'
+                    : '📸 SUBIR CAPTURA DEL PAGO MÓVIL (VERIFICACIÓN IA)'}
+                </label>
+
+                {receiptVerification && (
+                  <div
+                    className={`${styles.aiScanCard} ${
+                      receiptVerification.status === 'VERIFIED'
+                        ? styles.aiScanVerified
+                        : receiptVerification.status === 'REJECTED'
+                        ? styles.aiScanRejected
+                        : receiptVerification.status === 'SUSPICIOUS'
+                        ? styles.aiScanSuspicious
+                        : styles.aiScanUnavailable
+                    }`}
+                  >
+                    <div className={styles.aiScanHeader}>
+                      <strong>
+                        {receiptVerification.status === 'VERIFIED' && '✅ Capture verificado como auténtico (Gemini IA)'}
+                        {receiptVerification.status === 'SUSPICIOUS' && '⚠️ Comprobante con observaciones (revisión manual)'}
+                        {receiptVerification.status === 'REJECTED' && '🚨 Comprobante rechazado por verificación IA'}
+                        {receiptVerification.status === 'UNAVAILABLE' && '🕒 Comprobante guardado (revisión manual)'}
+                      </strong>
+                      {typeof receiptVerification.confidence === 'number' && receiptVerification.confidence > 0 && (
+                        <span className={styles.aiConfidenceBadge}>
+                          {receiptVerification.confidence}% confianza
+                        </span>
+                      )}
+                    </div>
+                    {receiptVerification.summary && (
+                      <p className={styles.aiScanSummary}>{receiptVerification.summary}</p>
+                    )}
+                    {(receiptVerification.bankOrigin || receiptVerification.reference || receiptVerification.amountVes) && (
+                      <div className={styles.aiExtractedGrid}>
+                        {receiptVerification.bankOrigin && (
+                          <span>Banco: <strong>{receiptVerification.bankOrigin}</strong></span>
+                        )}
+                        {receiptVerification.reference && (
+                          <span>Ref.: <strong>#{receiptVerification.reference}</strong></span>
+                        )}
+                        {typeof receiptVerification.amountVes === 'number' && (
+                          <span>
+                            Monto:{' '}
+                            <strong>
+                              Bs. {receiptVerification.amountVes.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {Array.isArray(receiptVerification.warnings) && receiptVerification.warnings.length > 0 && (
+                      <ul className={styles.aiScanWarnings}>
+                        {receiptVerification.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </section>

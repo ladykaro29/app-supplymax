@@ -1,69 +1,59 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { ensureDatabaseSchema, sanitizeJsonPayload } from '@/lib/dbInit';
+import { requirePermission, revokeAllUserSessions } from '@/lib/auth';
+import { hashPassword, validatePasswordStrength } from '@/lib/password';
+import { isAssignableRole } from '@/lib/rbac';
+import { recordAuditLog } from '@/lib/audit';
+import { getClientIp } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 // GET: List all team / system users
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requirePermission(request, 'team:read');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
-    let users: any[] = [];
-    try {
-      users = await prisma.user.findMany({
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role_id: true,
-          status: true,
-          level: true,
-          sub_level: true,
-          phone: true,
-          idNumber: true,
-          createdAt: true,
-        },
-        orderBy: [{ role_id: 'asc' }, { createdAt: 'desc' }],
-      });
-    } catch {
-      const rawUsers = await prisma.user.findMany({
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          status: true,
-          level: true,
-          phone: true,
-          idNumber: true,
-          createdAt: true,
-        } as any,
-        orderBy: { createdAt: 'desc' },
-      });
-      users = rawUsers.map((u: any) => ({
-        ...u,
-        role_id: u.role_id || u.role || 'User',
-      }));
-    }
+    const users = await prisma.user.findMany({
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role_id: true,
+        status: true,
+        level: true,
+        sub_level: true,
+        phone: true,
+        idNumber: true,
+        createdAt: true,
+      },
+      orderBy: [{ role_id: 'asc' }, { createdAt: 'desc' }],
+    });
 
     return NextResponse.json(sanitizeJsonPayload({ users }));
-  } catch (error: any) {
-    console.error('[API ADMIN TEAM GET ERROR]:', error);
+  } catch (error) {
+    console.error('[API ADMIN TEAM GET ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error al obtener el equipo: ${error.message || 'Desconocido'}` },
+      { error: 'Error al obtener el equipo.' },
       { status: 500 }
     );
   }
 }
 
-// POST: Create a new user with a specific role and password
+// POST: Create a new user with a specific validated role and hashed password
 export async function POST(request: Request) {
+  const auth = await requirePermission(request, 'team:write');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
     const body = await request.json();
     const { name, email, password, role_id, role, status, phone, idNumber } = body;
-    const finalRole = (role_id || role || 'Empleado').trim();
+    const finalRole = String(role_id || role || 'Empleado').trim();
 
     if (!name || !email || !password) {
       return NextResponse.json(
@@ -72,82 +62,71 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!isAssignableRole(finalRole)) {
+      return NextResponse.json(
+        { error: 'El rol especificado no es válido.' },
+        { status: 400 }
+      );
+    }
+
+    const strength = validatePasswordStrength(String(password));
+    if (!strength.valid) {
+      return NextResponse.json({ error: strength.error }, { status: 400 });
+    }
+
     const normalizedEmail = String(email).toLowerCase().trim();
 
-    const existing = await prisma.user.findFirst({
-      where: {
-        email: {
-          equals: normalizedEmail,
-        },
-      },
+    const existing = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
     });
 
     if (existing) {
       return NextResponse.json(
         { error: 'Ya existe un usuario registrado con este correo electrónico.' },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
-    let newUser: any;
-    try {
-      newUser = await prisma.user.create({
-        data: {
-          name: String(name).trim(),
-          email: normalizedEmail,
-          password: String(password).trim(),
-          role_id: finalRole,
-          status: status || 'Active',
-          phone: phone ? String(phone).trim() : null,
-          idNumber: idNumber ? String(idNumber).trim() : null,
-        } as any,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role_id: true,
-          status: true,
-          level: true,
-          phone: true,
-          idNumber: true,
-          createdAt: true,
-        },
-      });
-    } catch (createErr: any) {
-      if (
-        createErr.message &&
-        (createErr.message.includes('role_id') || createErr.message.includes('Did you mean `role`'))
-      ) {
-        newUser = await prisma.user.create({
-          data: {
-            name: String(name).trim(),
-            email: normalizedEmail,
-            password: String(password).trim(),
-            role: finalRole,
-            status: status || 'Active',
-          } as any,
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            status: true,
-            level: true,
-            phone: true,
-            idNumber: true,
-            createdAt: true,
-          } as any,
-        });
-        newUser.role_id = finalRole;
-      } else {
-        throw createErr;
-      }
-    }
+    const passwordHash = await hashPassword(String(password));
+
+    const newUser = await prisma.user.create({
+      data: {
+        name: String(name).trim().slice(0, 120),
+        email: normalizedEmail,
+        password: passwordHash,
+        role_id: finalRole,
+        status: status === 'Pending' || status === 'Suspended' ? status : 'Active',
+        phone: phone ? String(phone).trim().slice(0, 40) : null,
+        idNumber: idNumber ? String(idNumber).trim().slice(0, 40) : null,
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role_id: true,
+        status: true,
+        level: true,
+        phone: true,
+        idNumber: true,
+        createdAt: true,
+      },
+    });
+
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'TEAM_USER_CREATED',
+      resource: 'User',
+      resourceId: newUser.id,
+      details: { email: newUser.email, role_id: newUser.role_id, status: newUser.status },
+      ipAddress: getClientIp(request),
+    });
 
     return NextResponse.json(sanitizeJsonPayload(newUser), { status: 201 });
-  } catch (error: any) {
-    console.error('[API ADMIN TEAM POST ERROR]:', error);
+  } catch (error) {
+    console.error('[API ADMIN TEAM POST ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error al crear el usuario: ${error.message || 'Desconocido'}` },
+      { error: 'Error al crear el usuario.' },
       { status: 500 }
     );
   }
@@ -155,6 +134,9 @@ export async function POST(request: Request) {
 
 // PATCH: Update user role or status
 export async function PATCH(request: Request) {
+  const auth = await requirePermission(request, 'team:write');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
@@ -166,67 +148,60 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'El ID de usuario es obligatorio.' }, { status: 400 });
     }
 
-    const updateData: any = {};
-    if (finalRole) updateData.role_id = String(finalRole).trim();
-    if (status) updateData.status = status;
-    if (name) updateData.name = String(name).trim();
-
-    let updatedUser: any;
-    try {
-      updatedUser = await prisma.user.update({
-        where: { id },
-        data: updateData,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role_id: true,
-          status: true,
-          level: true,
-          phone: true,
-          idNumber: true,
-          createdAt: true,
-        },
-      });
-    } catch (patchErr: any) {
-      if (
-        patchErr.message &&
-        (patchErr.message.includes('role_id') || patchErr.message.includes('Did you mean `role`'))
-      ) {
-        delete updateData.role_id;
-        if (finalRole) updateData.role = String(finalRole).trim();
-        updatedUser = await prisma.user.update({
-          where: { id },
-          data: updateData,
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            status: true,
-            level: true,
-            phone: true,
-            idNumber: true,
-            createdAt: true,
-          } as any,
-        });
-        updatedUser.role_id = finalRole || updatedUser.role_id;
-      } else {
-        throw patchErr;
-      }
+    if (finalRole && !isAssignableRole(String(finalRole))) {
+      return NextResponse.json({ error: 'El rol especificado no es válido.' }, { status: 400 });
     }
 
+    const updateData: Record<string, unknown> = {};
+    if (finalRole) updateData.role_id = String(finalRole).trim();
+    if (status) updateData.status = String(status).trim();
+    if (name) updateData.name = String(name).trim().slice(0, 120);
+
+    const updatedUser = await prisma.user.update({
+      where: { id },
+      data: updateData,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role_id: true,
+        status: true,
+        level: true,
+        phone: true,
+        idNumber: true,
+        createdAt: true,
+      },
+    });
+
+    // Revoke existing sessions whenever role or status changes
+    if (finalRole || status) {
+      await revokeAllUserSessions(id);
+    }
+
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'TEAM_USER_UPDATED',
+      resource: 'User',
+      resourceId: id,
+      details: { role_id: updatedUser.role_id, status: updatedUser.status },
+      ipAddress: getClientIp(request),
+    });
+
     return NextResponse.json(sanitizeJsonPayload(updatedUser));
-  } catch (error: any) {
-    console.error('[API ADMIN TEAM PATCH ERROR]:', error);
+  } catch (error) {
+    console.error('[API ADMIN TEAM PATCH ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error al actualizar el usuario: ${error.message || 'Desconocido'}` },
+      { error: 'Error al actualizar el usuario.' },
       { status: 500 }
     );
   }
 }
 
-// DELETE: Remove a user safely (cleaning up related records)
+// DELETE: Remove a user safely (revoking sessions & cleaning related records)
 export async function DELETE(request: Request) {
+  const auth = await requirePermission(request, 'team:delete');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
@@ -237,8 +212,16 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'El ID del usuario es requerido.' }, { status: 400 });
     }
 
+    if (id === auth.session.user.id) {
+      return NextResponse.json(
+        { error: 'No puedes eliminar tu propia cuenta activa.' },
+        { status: 400 }
+      );
+    }
+
     const targetUser = await prisma.user.findUnique({
       where: { id },
+      select: { id: true, email: true, role_id: true },
     });
 
     if (!targetUser) {
@@ -255,7 +238,10 @@ export async function DELETE(request: Request) {
       );
     }
 
+    await revokeAllUserSessions(id);
+
     await prisma.$transaction(async (tx) => {
+      await tx.session.deleteMany({ where: { userId: id } });
       await tx.address.deleteMany({ where: { userId: id } });
       await tx.review.deleteMany({ where: { userId: id } });
       const userOrders = await tx.order.findMany({ where: { userId: id }, select: { id: true } });
@@ -267,11 +253,20 @@ export async function DELETE(request: Request) {
       await tx.user.delete({ where: { id } });
     });
 
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'TEAM_USER_DELETED',
+      resource: 'User',
+      resourceId: id,
+      details: { email: targetUser.email, role_id: targetUser.role_id },
+      ipAddress: getClientIp(request),
+    });
+
     return NextResponse.json({ success: true, message: 'Usuario eliminado correctamente.' });
-  } catch (error: any) {
-    console.error('[API ADMIN TEAM DELETE ERROR]:', error);
+  } catch (error) {
+    console.error('[API ADMIN TEAM DELETE ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error al eliminar el usuario: ${error.message || 'Desconocido'}` },
+      { error: 'Error al eliminar el usuario.' },
       { status: 500 }
     );
   }

@@ -30,6 +30,7 @@ interface Order {
   customerEmail?: string | null;
   agency?: string | null;
   paymentRef?: string | null;
+  paymentProofUrl?: string | null;
   referralCode?: string | null;
   user?: {
     id: string;
@@ -412,6 +413,19 @@ export default function AdminOrdersPage() {
                   {selectedOrder.status}
                 </span>
               </div>
+              {selectedOrder.paymentProofUrl && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>Comprobante Privado:</span>
+                  <a
+                    href={selectedOrder.paymentProofUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: '#00F0FF', fontWeight: 700, textDecoration: 'underline' }}
+                  >
+                    📄 Ver Comprobante Adjunto
+                  </a>
+                </div>
+              )}
             </div>
 
             {/* Productos Comprados */}
