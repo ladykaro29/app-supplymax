@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useAppContext } from '@/context/AppContext';
+import { hasAnyPermission, Permission } from '@/lib/rbac';
 import styles from './AdminSidebar.module.css';
 
 interface AdminSidebarProps {
@@ -16,42 +17,54 @@ export default function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
   const pathname = usePathname();
   const { user, logout } = useAppContext();
 
-  const navSections = [
+  const navSections: Array<{
+    title: string;
+    items: Array<{ label: string; href: string; icon: string; permissions?: Permission[] }>;
+  }> = [
     {
       title: 'PANEL & CONTROL',
       items: [
-        { label: 'Panel General', href: '/admin', icon: '⚡' },
-        { label: 'Punto de Venta (POS)', href: '/admin/pos', icon: '📟' },
+        { label: 'Panel General', href: '/admin', icon: '⚡', permissions: ['admin:access'] },
+        { label: 'Punto de Venta (POS)', href: '/admin/pos', icon: '📟', permissions: ['pos:sell'] },
       ],
     },
     {
       title: 'GESTIÓN DE CATÁLOGO',
       items: [
-        { label: 'Productos & Stock', href: '/admin/edit-products', icon: '📦' },
-        { label: 'Agregar Producto', href: '/admin/edit-products?new=true', icon: '➕' },
+        { label: 'Productos & Stock', href: '/admin/edit-products', icon: '📦', permissions: ['products:write'] },
+        { label: 'Agregar Producto', href: '/admin/edit-products?new=true', icon: '➕', permissions: ['products:write'] },
       ],
     },
     {
       title: 'FINANZAS & VENTAS',
       items: [
-        { label: 'Pedidos & Ventas', href: '/admin/orders', icon: '🛍️' },
-        { label: 'Contabilidad & Utilidades', href: '/admin/performance', icon: '📈' },
+        { label: 'Pedidos & Ventas', href: '/admin/orders', icon: '🛍️', permissions: ['orders:read_all', 'orders:read_delivery'] },
+        { label: 'Contabilidad & Utilidades', href: '/admin/performance', icon: '📈', permissions: ['finance:read'] },
       ],
     },
     {
       title: 'EQUIPO & COMUNIDAD',
       items: [
-        { label: 'Coaches & Afiliados', href: '/admin/affiliates-and-coaches', icon: '👥' },
-        { label: 'Postulaciones', href: '/admin/applications', icon: '📝' },
-        { label: 'Equipo & Roles', href: '/admin/team', icon: '🛡️' },
+        { label: 'Coaches & Afiliados', href: '/admin/affiliates-and-coaches', icon: '👥', permissions: ['staff:read'] },
+        { label: 'Postulaciones', href: '/admin/applications', icon: '📝', permissions: ['applications:read'] },
+        { label: 'Equipo & Roles', href: '/admin/team', icon: '🛡️', permissions: ['team:read'] },
       ],
     },
   ];
 
+  const visibleSections = navSections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter(
+        (item) => !item.permissions || hasAnyPermission(user?.role_id, item.permissions)
+      ),
+    }))
+    .filter((section) => section.items.length > 0);
+
   const userInitial = user?.name ? user.name.charAt(0).toUpperCase() : 'A';
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     if (onClose) onClose();
     if (typeof window !== 'undefined') {
       window.location.href = '/login';
@@ -100,7 +113,7 @@ export default function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
 
         {/* Navigation Sections */}
         <div className={styles.navContainer}>
-          {navSections.map((section, sIdx) => (
+          {visibleSections.map((section, sIdx) => (
             <div key={sIdx} className={styles.sectionGroup}>
               <span className={styles.sectionTitle}>{section.title}</span>
               <nav className={styles.navLinks}>

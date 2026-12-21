@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { slugify } from '@/lib/slugify';
+import { requirePermission } from '@/lib/auth';
+import { ensureDatabaseSchema } from '@/lib/dbInit';
+import { recordAuditLog } from '@/lib/audit';
+import { getClientIp } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -239,8 +243,12 @@ async function ensureProductTableSchema() {
 }
 
 // GET: Fetch all products from SQLite (with auto-initialization fallback)
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requirePermission(request, 'products:read');
+  if (auth.response) return auth.response;
+
   try {
+    await ensureDatabaseSchema();
     await ensureProductTableSchema();
 
     let products = await prisma.product.findMany({
@@ -294,7 +302,11 @@ export async function GET() {
 
 // POST: Create (register) a new product
 export async function POST(request: Request) {
+  const auth = await requirePermission(request, 'products:write');
+  if (auth.response) return auth.response;
+
   try {
+    await ensureDatabaseSchema();
     await ensureProductTableSchema();
 
     const body = await request.json();
@@ -492,6 +504,15 @@ export async function POST(request: Request) {
       name: newProduct.name || cleanName,
     });
 
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'PRODUCT_CREATED',
+      resource: 'Product',
+      resourceId: safeResponse.id,
+      details: { name: safeResponse.name, category: safeResponse.category, price: safeResponse.price },
+      ipAddress: getClientIp(request),
+    });
+
     return NextResponse.json(safeResponse, { status: 201 });
   } catch (error: any) {
     console.error('[API PRODUCTS POST ERROR]:', error);
@@ -504,7 +525,11 @@ export async function POST(request: Request) {
 
 // PUT: Update an existing product
 export async function PUT(request: Request) {
+  const auth = await requirePermission(request, 'products:write');
+  if (auth.response) return auth.response;
+
   try {
+    await ensureDatabaseSchema();
     await ensureProductTableSchema();
 
     const body = await request.json();
@@ -720,6 +745,15 @@ export async function PUT(request: Request) {
       name: updatedProduct.name || cleanName,
     });
 
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'PRODUCT_UPDATED',
+      resource: 'Product',
+      resourceId: productId,
+      details: { name: safeResponse.name, price: safeResponse.price },
+      ipAddress: getClientIp(request),
+    });
+
     return NextResponse.json(safeResponse);
   } catch (error: any) {
     console.error('[API PRODUCTS PUT ERROR]:', error);
@@ -732,7 +766,11 @@ export async function PUT(request: Request) {
 
 // DELETE: Safely remove a product if it has no associated orders
 export async function DELETE(request: Request) {
+  const auth = await requirePermission(request, 'products:delete');
+  if (auth.response) return auth.response;
+
   try {
+    await ensureDatabaseSchema();
     const { searchParams } = new URL(request.url);
     const idParam = searchParams.get('id');
 
@@ -760,6 +798,15 @@ export async function DELETE(request: Request) {
     // Safely delete if no references
     const deletedProduct = await prisma.product.delete({
       where: { id: productId }
+    });
+
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'PRODUCT_DELETED',
+      resource: 'Product',
+      resourceId: productId,
+      details: { name: deletedProduct.name },
+      ipAddress: getClientIp(request),
     });
 
     return NextResponse.json(sanitizeJsonPayload({

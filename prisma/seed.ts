@@ -1,6 +1,7 @@
-import { PrismaClient } from '@prisma/client'
+import { PrismaClient } from '@prisma/client';
+import { hashPassword } from '../src/lib/password';
 
-const prisma = new PrismaClient()
+const prisma = new PrismaClient();
 
 async function main() {
   const existingProductCount = await prisma.product.count();
@@ -132,49 +133,55 @@ async function main() {
     console.log(`Database already has ${existingProductCount} products. Preserving existing catalog.`);
   }
 
-  console.log('Ensuring users & partners exist...');
-  
-  // Explicitly remove the old admin user as requested
-  await prisma.user.deleteMany({
-    where: { email: 'admin@supplymax.com' }
-  });
-
-  const users = [
+  console.log('Ensuring users from environment variables (no hardcoded passwords)...');
+  const seedUsers = [
     {
       name: 'Admin Supplymax',
-      email: 'admin@supplymax.app',
-      password: '123Suppli',
+      email: process.env.SEED_ADMIN_EMAIL || 'admin@supplymax.app',
+      rawPassword: process.env.SEED_ADMIN_PASSWORD,
       role_id: 'Admin',
-      status: 'Active'
+      status: 'Active',
     },
     {
       name: 'Carlos Mendoza',
       email: 'influencer@supplymax.com',
-      password: 'password123',
+      rawPassword: process.env.SEED_INFLUENCER_PASSWORD,
       role_id: 'Influencer',
       level: 'Plata',
       tokens: 2450,
       affiliate_code: 'MENDOZA5',
       is_featured: true,
-      image: '/logo.jpg'
+      image: '/logo.jpg',
     },
     {
       name: 'Maria Coach',
       email: 'coach@supplymax.com',
-      password: 'coachpassword',
+      rawPassword: process.env.SEED_COACH_PASSWORD,
       role_id: 'Coach',
       sub_level: 'Oro',
       status: 'Active',
       is_featured: true,
-      image: '/logo.jpg'
-    }
+      image: '/logo.jpg',
+    },
   ];
 
-  for (const u of users) {
-    await prisma.user.upsert({
-      where: { email: u.email },
-      update: u,
-      create: u
+  for (const u of seedUsers) {
+    const existing = await prisma.user.findUnique({ where: { email: u.email } });
+    if (existing) {
+      // Never overwrite rotated passwords on existing accounts
+      continue;
+    }
+    if (!u.rawPassword) {
+      console.log(`[SEED] Skipping creation of ${u.email} (password env var not set).`);
+      continue;
+    }
+    const { rawPassword, ...rest } = u;
+    const passwordHash = await hashPassword(rawPassword);
+    await prisma.user.create({
+      data: {
+        ...rest,
+        password: passwordHash,
+      },
     });
   }
 
@@ -188,7 +195,7 @@ async function main() {
   for (const s of settings) {
     await prisma.setting.upsert({
       where: { key: s.key },
-      update: s,
+      update: {},
       create: s
     });
   }
@@ -198,44 +205,45 @@ async function main() {
     console.log('Seeding reviews...');
     const seededProducts = await prisma.product.findMany();
     const seededUsers = await prisma.user.findMany();
-    
-    const reviewsData = [
-      {
-        comment: "Excelente calidad de la proteína, se disuelve súper rápido y el sabor Vainilla es increíble.",
-        rating: 5,
-        isVerified: true,
-      },
-      {
-        comment: "La creatina me ha ayudado muchísimo con mi fuerza. La disolución es perfecta.",
-        rating: 5,
-        isVerified: true,
-      },
-      {
-        comment: "El diseño oversized de la camiseta queda espectacular. Tela de gran calidad y muy fresca.",
-        rating: 5,
-        isVerified: true,
-      },
-      {
-        comment: "El bolso tipo saco es súper práctico y cómodo para el gym, entran mis suplementos, el shaker y la toalla perfecto. Excelente calidad.",
-        rating: 5,
-        isVerified: true,
-      }
-    ];
-
-    for (let i = 0; i < seededProducts.length; i++) {
-      const product = seededProducts[i];
-      const user = seededUsers[i % seededUsers.length];
-      const review = reviewsData[i % reviewsData.length];
-      
-      await prisma.review.create({
-        data: {
-          productId: product.id,
-          userId: user.id,
-          comment: review.comment,
-          rating: review.rating,
-          isVerified: review.isVerified,
+    if (seededUsers.length > 0 && seededProducts.length > 0) {
+      const reviewsData = [
+        {
+          comment: "Excelente calidad de la proteína, se disuelve súper rápido y el sabor Vainilla es increíble.",
+          rating: 5,
+          isVerified: true,
+        },
+        {
+          comment: "La creatina me ha ayudado muchísimo con mi fuerza. La disolución es perfecta.",
+          rating: 5,
+          isVerified: true,
+        },
+        {
+          comment: "El diseño oversized de la camiseta queda espectacular. Tela de gran calidad y muy fresca.",
+          rating: 5,
+          isVerified: true,
+        },
+        {
+          comment: "El bolso tipo saco es súper práctico y cómodo para el gym, entran mis suplementos, el shaker y la toalla perfecto. Excelente calidad.",
+          rating: 5,
+          isVerified: true,
         }
-      });
+      ];
+
+      for (let i = 0; i < seededProducts.length; i++) {
+        const product = seededProducts[i];
+        const user = seededUsers[i % seededUsers.length];
+        const review = reviewsData[i % reviewsData.length];
+
+        await prisma.review.create({
+          data: {
+            productId: product.id,
+            userId: user.id,
+            comment: review.comment,
+            rating: review.rating,
+            isVerified: review.isVerified,
+          }
+        });
+      }
     }
   }
 
@@ -244,10 +252,10 @@ async function main() {
 
 main()
   .then(async () => {
-    await prisma.$disconnect()
+    await prisma.$disconnect();
   })
-  .catch(async (e: any) => {
-    console.error(e)
-    await prisma.$disconnect()
-    process.exit(1)
-  })
+  .catch(async (e: unknown) => {
+    console.error(e);
+    await prisma.$disconnect();
+    process.exit(1);
+  });

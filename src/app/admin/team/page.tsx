@@ -70,9 +70,9 @@ export default function TeamPage() {
     setShowPassword(true);
   };
 
-  // Only Admin / Subgerente can manage team
+  // Only roles with team:read permission (Admin / Subgerente) can manage team
   const userRole = (user?.role_id || '').toLowerCase().trim();
-  const isAuthorized = !user || ['admin', 'administrador', 'subgerente'].includes(userRole);
+  const isAuthorized = Boolean(user) && ['admin', 'administrador', 'subgerente'].includes(userRole);
 
   if (!isAuthorized) {
     return (
@@ -181,9 +181,9 @@ export default function TeamPage() {
             <p className={styles.subtitle}>Gestión de personal interno, permisos y asignación de rangos corporativos</p>
           </div>
 
-          <button 
-            type="button" 
-            className={styles.addBtn} 
+          <button
+            type="button"
+            className={styles.addBtn}
             onClick={() => {
               setErrorMessage('');
               setIsModalOpen(true);
@@ -351,8 +351,8 @@ export default function TeamPage() {
           <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
             <div className={styles.modalHeader}>
               <h2 className={styles.modalTitle}>Crear Nuevo Usuario</h2>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={styles.modalCloseBtn}
                 onClick={() => !isSubmitting && setIsModalOpen(false)}
               >
@@ -401,8 +401,8 @@ export default function TeamPage() {
                     type={showPassword ? 'text' : 'password'}
                     className={styles.input}
                     required
-                    minLength={4}
-                    placeholder="Mínimo 4 caracteres"
+                    minLength={8}
+                    placeholder="Mínimo 8 caracteres (letras y números)"
                     value={newMember.password}
                     onChange={(e) => setNewMember({ ...newMember, password: e.target.value })}
                   />
@@ -427,6 +427,7 @@ export default function TeamPage() {
                 >
                   <option value="Admin">Administrador (Acceso Total)</option>
                   <option value="Subgerente">Subgerente</option>
+                  <option value="Vendedor">Vendedor (POS &amp; Pedidos)</option>
                   <option value="Administrador de inventarios">Administrador de Inventarios</option>
                   <option value="Repartidor">Repartidor (Delivery)</option>
                   <option value="Empleado">Empleado / Staff</option>

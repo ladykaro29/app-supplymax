@@ -92,8 +92,9 @@ export default function AdminDashboard() {
     );
   }
 
-  // Access Control (Admin only)
-  if (!user || user.role_id !== 'Admin') {
+  // Access Control (Admin / Subgerente only)
+  const allowedDashboardRoles = ['admin', 'administrador', 'subgerente'];
+  if (!user || !allowedDashboardRoles.includes((user.role_id || '').toLowerCase().trim())) {
     return (
       <div className={styles.unauthorized}>
         <Header />

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Product } from '@/data/products';
 
 type Currency = 'USD' | 'VES';
@@ -8,26 +8,29 @@ type UserStatus = 'Active' | 'Pending' | 'Suspended';
 
 interface Address {
   id: string;
-  label: string; // e.g. "Casa", "Oficina"
-  value: string;
+  label?: string; // legacy UI label
+  name?: string;
+  value?: string;
+  agency?: string;
+  details?: string;
 }
 
 interface User {
   id: string;
   name: string;
   email: string;
-  role_id: 'User' | 'Influencer' | 'Coach' | 'Admin';
+  role_id: string;
   phone?: string | null;
   idNumber?: string | null;
   newsletter?: boolean;
   level?: string;
-  sub_level?: string; 
+  sub_level?: string;
   status: UserStatus;
-  
+
   // Influencer specific
   tokens?: number | null;
   affiliate_code?: string;
-  
+
   // Coach specific
   coach_tier?: 1 | 2;
   is_featured?: boolean;
@@ -42,12 +45,14 @@ export interface CartItem extends Product {
 
 interface Order {
   id: string;
-  date: string;
-  status: 'Pendiente' | 'Verificado' | 'Preparando' | 'Enviado' | 'Entregado';
+  date?: string;
+  createdAt?: string;
+  status: string;
   items: CartItem[];
   total: number;
   totalVes?: number;
   bcvRate?: number;
+  paymentProofUrl?: string | null;
 }
 
 export interface BcvRateInfo {
@@ -69,7 +74,8 @@ interface AppContextType {
   setExchangeRate: (rate: number) => void;
   formatPrice: (usdPrice: number) => string;
   login: (userData: any) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
   addToCart: (product: Product, quantity?: number) => void;
   updateQuantity: (idOrCartItemId: number | string, amount: number) => void;
   removeFromCart: (idOrCartItemId: number | string) => void;
@@ -88,6 +94,26 @@ interface AppContextType {
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+function normalizeUser(userData: any): User {
+  return {
+    id: String(userData.id || ''),
+    name: userData.name || 'Usuario Supply',
+    email: userData.email || '',
+    role_id: userData.role_id || 'User',
+    phone: userData.phone || null,
+    idNumber: userData.idNumber || null,
+    newsletter: userData.newsletter !== undefined ? Boolean(userData.newsletter) : true,
+    level: userData.level,
+    sub_level: userData.sub_level,
+    status: userData.status || 'Active',
+    tokens: userData.tokens ?? (userData.role_id === 'Influencer' ? 0 : null),
+    affiliate_code: userData.affiliate_code,
+    coach_tier: userData.coach_tier,
+    is_featured: Boolean(userData.is_featured),
+    addresses: Array.isArray(userData.addresses) ? userData.addresses : [],
+  };
+}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [currency, setCurrency] = useState<Currency>('USD');
@@ -117,22 +143,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Local Storage Persistence
+  const fetchOrders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/orders', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setOrders(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.error('Error fetching orders:', err);
+    }
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.authenticated && data?.user) {
+          setUser(normalizeUser(data.user));
+          await fetchOrders();
+          return;
+        }
+      }
+      setUser(null);
+      setOrders([]);
+    } catch {
+      setUser(null);
+    }
+  }, [fetchOrders]);
+
+  // Hydrate cart/rate from localStorage, and ALWAYS hydrate auth session from server HttpOnly cookie.
   useEffect(() => {
     try {
+      // Remove legacy insecure localStorage user cache if present
+      localStorage.removeItem('supplymax_user');
+
       const savedCart = localStorage.getItem('supplymax_cart');
       if (savedCart) {
-        try { setCart(JSON.parse(savedCart)); } catch (e) { console.error('Invalid cart in storage:', e); }
-      }
-
-      const savedOrders = localStorage.getItem('supplymax_orders');
-      if (savedOrders) {
-        try { setOrders(JSON.parse(savedOrders)); } catch (e) { console.error('Invalid orders in storage:', e); }
+        try {
+          setCart(JSON.parse(savedCart));
+        } catch (e) {
+          console.error('Invalid cart in storage:', e);
+        }
       }
 
       const savedBcv = localStorage.getItem('supplymax_bcv_info');
       if (savedBcv) {
-        try { setBcvInfo(JSON.parse(savedBcv)); } catch (e) {}
+        try {
+          setBcvInfo(JSON.parse(savedBcv));
+        } catch {
+          // ignore
+        }
       }
 
       const savedRate = localStorage.getItem('supplymax_exchange_rate');
@@ -142,29 +210,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setExchangeRateInternal(parsedRate);
         }
       }
-
-      const savedUser = localStorage.getItem('supplymax_user');
-      if (savedUser) {
-        try {
-          const parsed = JSON.parse(savedUser);
-          if (parsed && typeof parsed === 'object') {
-            setUser(parsed);
-            if (parsed.id) fetchOrders(parsed.id);
-          }
-        } catch (e) {
-          console.error('Invalid user in storage:', e);
-          localStorage.removeItem('supplymax_user');
-        }
-      }
     } catch (storageErr) {
       console.error('Error accessing localStorage:', storageErr);
-    } finally {
-      setAuthLoading(false);
     }
 
-    // Fetch official live BCV rate
+    refreshSession().finally(() => setAuthLoading(false));
     fetchBcvRate();
-  }, []);
+  }, [refreshSession]);
 
   const setExchangeRate = async (rate: number) => {
     const numRate = parseFloat(String(rate));
@@ -178,9 +230,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await fetch('/api/settings', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: 'exchange_rate', value: numRate.toString() }),
-        cache: 'no-store'
+        cache: 'no-store',
       });
     } catch (err) {
       console.error('Error saving exchange rate to database:', err);
@@ -188,68 +241,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
-    localStorage.setItem('supplymax_cart', JSON.stringify(cart));
-    localStorage.setItem('supplymax_orders', JSON.stringify(orders));
-  }, [cart, orders]);
-
-  useEffect(() => {
-    if (user) {
-      localStorage.setItem('supplymax_user', JSON.stringify(user));
-    } else {
-      localStorage.removeItem('supplymax_user');
+    try {
+      localStorage.setItem('supplymax_cart', JSON.stringify(cart));
+    } catch {
+      // ignore storage quota errors
     }
-  }, [user]);
+  }, [cart]);
 
   const toggleCurrency = () => {
     setCurrency((prev) => (prev === 'USD' ? 'VES' : 'USD'));
   };
 
-  async function fetchOrders(userId: string) {
-    try {
-      const res = await fetch(`/api/orders?userId=${userId}`);
-      if (res.ok) {
-        const data = await res.json();
-        // Map backend order structure to AppContext Order structure if needed
-        setOrders(data);
-      }
-    } catch (err) {
-      console.error('Error fetching orders:', err);
-    }
-  }
-
   const login = (userData: any) => {
-    // Normalizing the JSON object received from "server"
-    const userObj: User = {
-      id: userData.id || '123',
-      name: userData.name || 'Usuario Supply',
-      email: userData.email || 'user@email.com',
-      role_id: userData.role_id || 'User',
-      phone: userData.phone || null,
-      idNumber: userData.idNumber || null,
-      newsletter: userData.newsletter !== undefined ? userData.newsletter : true,
-      level: userData.level,
-      sub_level: userData.sub_level,
-      status: userData.status || 'Active',
-      tokens: userData.tokens ?? (userData.role_id === 'Influencer' ? 0 : null),
-      affiliate_code: userData.affiliate_code,
-      coach_tier: userData.coach_tier,
-      is_featured: userData.is_featured || false,
-      addresses: userData.addresses || [
-        { id: '1', label: 'Principal', value: 'Av. Libertador, Mérida' }
-      ]
-    };
+    const userObj = normalizeUser(userData);
     setUser(userObj);
-    fetchOrders(userObj.id);
-  };
-
-  const logout = () => {
-    setUser(null);
-    setOrders([]);
+    // Clean any legacy localStorage auth key
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('supplymax_user');
-      } catch (e) {
-        console.error('Error removing user from localStorage:', e);
+      } catch {
+        // ignore
+      }
+    }
+    fetchOrders();
+  };
+
+  const logout = async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    } catch (err) {
+      console.error('Logout error:', err);
+    } finally {
+      setUser(null);
+      setOrders([]);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem('supplymax_user');
+          localStorage.removeItem('supplymax_orders');
+        } catch {
+          // ignore
+        }
       }
     }
   };
@@ -262,18 +296,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const removeAddress = (id: string) => {
     if (!user) return;
-    setUser({ ...user, addresses: user.addresses.filter(a => a.id !== id) });
+    setUser({ ...user, addresses: user.addresses.filter((a) => a.id !== id) });
   };
 
   const addToCart = (product: Product, quantityToAdd: number = 1) => {
     const qty = Math.max(1, quantityToAdd);
-    // Generate unique key based on id, variant name, and price
     const uniqueKey = (product as any).cartItemId || `${product.id}-${product.name}-${product.price}`;
 
-    setCart(prev => {
-      const existing = prev.find(item => (item.cartItemId || `${item.id}-${item.name}-${item.price}`) === uniqueKey);
+    setCart((prev) => {
+      const existing = prev.find(
+        (item) => (item.cartItemId || `${item.id}-${item.name}-${item.price}`) === uniqueKey
+      );
       if (existing) {
-        return prev.map(item => {
+        return prev.map((item) => {
           const itemKey = item.cartItemId || `${item.id}-${item.name}-${item.price}`;
           return itemKey === uniqueKey ? { ...item, quantity: item.quantity + qty } : item;
         });
@@ -283,30 +318,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateQuantity = (idOrCartItemId: number | string, amount: number) => {
-    setCart(prev => {
-      return prev.map(item => {
-        const itemKey = item.cartItemId || `${item.id}-${item.name}-${item.price}`;
-        const matches = typeof idOrCartItemId === 'string'
-          ? (item.cartItemId === idOrCartItemId || itemKey === idOrCartItemId)
-          : (item.id === idOrCartItemId);
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          const itemKey = item.cartItemId || `${item.id}-${item.name}-${item.price}`;
+          const matches =
+            typeof idOrCartItemId === 'string'
+              ? item.cartItemId === idOrCartItemId || itemKey === idOrCartItemId
+              : item.id === idOrCartItemId;
 
-        if (matches) {
-          const newQty = item.quantity + amount;
-          return newQty > 0 ? { ...item, quantity: newQty } : null;
-        }
-        return item;
-      }).filter((item): item is CartItem => item !== null);
-    });
+          if (matches) {
+            const newQty = item.quantity + amount;
+            return newQty > 0 ? { ...item, quantity: newQty } : null;
+          }
+          return item;
+        })
+        .filter((item): item is CartItem => item !== null)
+    );
   };
 
   const removeFromCart = (idOrCartItemId: number | string) => {
-    setCart(prev => prev.filter(item => {
-      const itemKey = item.cartItemId || `${item.id}-${item.name}-${item.price}`;
-      if (typeof idOrCartItemId === 'string') {
-        return item.cartItemId !== idOrCartItemId && itemKey !== idOrCartItemId;
-      }
-      return item.id !== idOrCartItemId;
-    }));
+    setCart((prev) =>
+      prev.filter((item) => {
+        const itemKey = item.cartItemId || `${item.id}-${item.name}-${item.price}`;
+        if (typeof idOrCartItemId === 'string') {
+          return item.cartItemId !== idOrCartItemId && itemKey !== idOrCartItemId;
+        }
+        return item.id !== idOrCartItemId;
+      })
+    );
   };
 
   const clearCart = () => setCart([]);
@@ -346,9 +386,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const res = await fetch('/api/orders', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: user.id,
           items: cart,
           total: orderUsdTotal,
           totalVes: orderVesTotal,
@@ -357,19 +397,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           customerIdNumber: orderData?.customerIdNumber || user.idNumber,
           customerPhone: orderData?.customerPhone || user.phone,
           customerEmail: orderData?.customerEmail || user.email,
-          ...orderData
+          ...orderData,
         }),
       });
 
       if (res.ok) {
         const newOrder = await res.json();
-        setOrders(prev => [newOrder, ...prev]);
+        setOrders((prev) => [newOrder, ...prev]);
         clearCart();
-        
-        // Refresh user data if tokens were used or profile updated
-        const userRes = await fetch(`/api/auth/profile?userId=${user.id}`);
-        if (userRes.ok) login(await userRes.json());
-        
+
+        await refreshSession();
         return newOrder;
       }
     } catch (err) {
@@ -381,48 +418,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isMenuOpen, setMenuOpen] = useState(false);
   const [isChatOpen, setChatOpen] = useState(false);
 
-  // 3. Calculation Engine (Total) with Dynamic Settings
   const cartTotal = cart.reduce((acc, item) => {
     let itemPrice = item.price;
-    
-    // Coach dynamic discount
+
     if (user?.role_id === 'Coach') {
-      const discountPercent = user.sub_level === 'Oro' 
-        ? (parseInt(settings.coach_gold_discount) || 15)
-        : (parseInt(settings.coach_silver_discount) || 10);
-        
-      itemPrice = item.price * (1 - (discountPercent / 100));
+      const discountPercent =
+        user.sub_level === 'Oro'
+          ? parseInt(settings.coach_gold_discount) || 15
+          : parseInt(settings.coach_silver_discount) || 10;
+
+      itemPrice = item.price * (1 - discountPercent / 100);
     }
-    
-    return acc + (itemPrice * item.quantity);
+
+    return acc + itemPrice * item.quantity;
   }, 0);
 
   const formatPrice = (usdPrice: any) => {
-    const num = typeof usdPrice === 'number' ? usdPrice : (parseFloat(String(usdPrice)) || 0);
+    const num = typeof usdPrice === 'number' ? usdPrice : parseFloat(String(usdPrice)) || 0;
     if (currency === 'USD') {
       return `$${num.toFixed(2)}`;
     } else {
-      const rate = typeof exchangeRate === 'number' ? exchangeRate : (parseFloat(String(exchangeRate)) || 60);
+      const rate =
+        typeof exchangeRate === 'number' ? exchangeRate : parseFloat(String(exchangeRate)) || 60;
       const vesPrice = num * rate;
-      return `Bs. ${vesPrice.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return `Bs. ${vesPrice.toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
     }
   };
 
   return (
-    <AppContext.Provider 
-      value={{ 
-        currency, 
-        exchangeRate, 
+    <AppContext.Provider
+      value={{
+        currency,
+        exchangeRate,
         bcvInfo,
         fetchBcvRate,
         user,
         cart,
         orders,
-        toggleCurrency, 
+        toggleCurrency,
         setExchangeRate,
         formatPrice,
         login,
         logout,
+        refreshSession,
         addToCart,
         updateQuantity,
         removeFromCart,
@@ -437,7 +478,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMenuOpen,
         isChatOpen,
         setChatOpen,
-        authLoading
+        authLoading,
       }}
     >
       {children}

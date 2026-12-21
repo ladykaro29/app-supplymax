@@ -68,7 +68,7 @@ export default function ProfilePage() {
                     <div key={order.id} className={styles.orderItem}>
                       <div>
                         <strong>PEDIDO #{order.id}</strong>
-                        <p style={{fontSize: '0.8rem', color: 'gray'}}>{new Date(order.date).toLocaleDateString()}</p>
+                        <p style={{fontSize: '0.8rem', color: 'gray'}}>{new Date(order.createdAt || order.date || Date.now()).toLocaleDateString('es-VE')}</p>
                       </div>
                       <span className={styles.status}>{order.status}</span>
                       <strong>{formatPrice(order.total)}</strong>

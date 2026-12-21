@@ -36,11 +36,16 @@ export default function PosPage() {
   const [successMsg, setSuccessMsg] = useState('');
 
   useEffect(() => {
-    fetch('/api/admin/products')
+    fetch('/api/admin/products', { credentials: 'same-origin' })
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setProducts(data);
+          setProducts(
+            data.map((p: any) => ({
+              ...p,
+              stock: Number.isFinite(Number(p.stock)) ? Number(p.stock) : 10,
+            }))
+          );
         }
       })
       .catch(err => console.error('Error fetching products for POS:', err))
@@ -127,6 +132,7 @@ export default function PosPage() {
 
       const res = await fetch('/api/admin/pos', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });

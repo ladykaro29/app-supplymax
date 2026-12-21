@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { ensureDatabaseSchema, sanitizeJsonPayload } from '@/lib/dbInit';
+import { requirePermission } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/audit';
+import { getClientIp } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
+  const auth = await requirePermission(request, 'pos:sell');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
@@ -15,23 +21,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'El carrito del Punto de Venta está vacío.' }, { status: 400 });
     }
 
-    // Find or create a default POS / Admin user to attach the order
-    let posUser = await prisma.user.findFirst({
-      where: { role_id: 'Admin' },
-    });
-
-    if (!posUser) {
-      posUser = await prisma.user.upsert({
-        where: { email: 'pos@supplymax.local' },
-        update: {},
-        create: {
-          name: 'Caja Principal (POS)',
-          email: 'pos@supplymax.local',
-          password: 'pos_internal_system',
-          role_id: 'Admin',
-        },
-      });
-    }
+    // Attach POS order to the authenticated staff operator
+    const operatorUserId = auth.session.user.id;
 
     // Calculate total USD
     let totalUSD = 0;
@@ -67,7 +58,7 @@ export async function POST(request: Request) {
 
       const createdOrder = await tx.order.create({
         data: {
-          userId: posUser.id,
+          userId: operatorUserId,
           total: Number.isFinite(totalUSD) ? totalUSD : 0,
           totalVes: numTotalVes !== null && Number.isFinite(numTotalVes) ? numTotalVes : null,
           bcvRate: numBcvRate !== null && Number.isFinite(numBcvRate) ? numBcvRate : null,
@@ -91,11 +82,20 @@ export async function POST(request: Request) {
       return createdOrder;
     });
 
+    await recordAuditLog({
+      actor: auth.session.user,
+      action: 'POS_SALE_CREATED',
+      resource: 'Order',
+      resourceId: order.id,
+      details: { totalUsd: order.total, itemsCount: order.items.length },
+      ipAddress: getClientIp(request),
+    });
+
     return NextResponse.json(sanitizeJsonPayload(order), { status: 201 });
-  } catch (error: any) {
-    console.error('[API POS POST ERROR]:', error);
+  } catch (error: unknown) {
+    console.error('[API POS POST ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error al procesar venta en POS: ${error?.message || 'Desconocido'}` },
+      { error: 'Error al procesar venta en POS.' },
       { status: 500 }
     );
   }

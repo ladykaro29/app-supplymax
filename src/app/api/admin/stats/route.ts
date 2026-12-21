@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { ensureDatabaseSchema, sanitizeJsonPayload } from '@/lib/dbInit';
+import { requirePermission } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requirePermission(request, 'finance:read');
+  if (auth.response) return auth.response;
+
   try {
     await ensureDatabaseSchema();
 
@@ -94,7 +98,7 @@ export async function GET() {
       })
     );
   } catch (error) {
-    console.error('[Dashboard Stats Error]:', error);
+    console.error('[Dashboard Stats Error]:', error instanceof Error ? error.message : error);
     return NextResponse.json({ error: 'Error al cargar estadísticas' }, { status: 500 });
   }
 }

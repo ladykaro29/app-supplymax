@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useAppContext } from '@/context/AppContext';
+import AdminAiAssistant from '@/components/AdminAiAssistant/AdminAiAssistant';
 import styles from './AdminHub.module.css';
 
 export default function AdminDashboardPage() {
@@ -123,6 +124,9 @@ export default function AdminDashboardPage() {
             ⚡ Cobro Rápido POS
           </Link>
         </section>
+
+        {/* AI Financial & Commercial Assistant */}
+        <AdminAiAssistant />
 
         {/* 6 Modules Grid */}
         <h2 className={styles.gridTitle}>

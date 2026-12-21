@@ -1,105 +1,103 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { ensureDatabaseSchema, sanitizeJsonPayload } from '@/lib/dbInit';
+import { attachSessionCookie, createSession } from '@/lib/auth';
+import { hashPassword, verifyPassword } from '@/lib/password';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rateLimit';
+import { recordAuditLog } from '@/lib/audit';
 
-const ADMIN_FALLBACK = {
-  id: 'admin-fallback-001',
-  name: 'Admin Supplymax',
-  email: 'admin@supplymax.app',
-  password: '123Suppli',
-  role_id: 'Admin',
-  level: 'Bronce',
-  sub_level: null,
-  status: 'Active',
-  tokens: 0,
-  affiliate_code: null,
-  coach_tier: null,
-  is_featured: false,
-  image: null,
-  addresses: [],
-};
+export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  let normalizedEmail = '';
-  let rawPassword = '';
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`login:${ip}`, 10, 15 * 60 * 1000);
+  if (!rl.allowed) return rateLimitResponse(rl.retryAfterSeconds);
 
   try {
     await ensureDatabaseSchema();
 
-    const { email, password } = await request.json();
+    const body = await request.json().catch(() => null);
+    const normalizedEmail = String(body?.email || '').toLowerCase().trim();
+    const rawPassword = String(body?.password || '');
 
-    if (!email || !password) {
+    if (!normalizedEmail || !rawPassword) {
       return NextResponse.json({ error: 'Email y contraseña son requeridos' }, { status: 400 });
     }
 
-    normalizedEmail = String(email).toLowerCase().trim();
-    rawPassword = String(password);
+    const user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      include: { addresses: true },
+    });
 
-    let user: any = null;
-    try {
-      user = await prisma.user.findFirst({
-        where: {
-          email: {
-            equals: normalizedEmail,
-          },
-        },
-        include: {
-          addresses: true,
-        },
-      });
-    } catch (dbError: any) {
-      console.error(`[LOGIN DB ERROR] ${dbError.message}`);
-    }
-
-    // Fallback: if DB lookup failed or user not found, check hardcoded admin and ensure DB record
     if (!user) {
-      if (
-        normalizedEmail === ADMIN_FALLBACK.email &&
-        (rawPassword === ADMIN_FALLBACK.password || rawPassword === 'admin123')
-      ) {
-        try {
-          user = await prisma.user.create({
-            data: {
-              name: ADMIN_FALLBACK.name,
-              email: ADMIN_FALLBACK.email,
-              password: ADMIN_FALLBACK.password,
-              role_id: 'Admin',
-              status: 'Active',
-            },
-            include: { addresses: true },
-          });
-          const { password: _, ...adminWithoutPassword } = user;
-          return NextResponse.json(sanitizeJsonPayload(adminWithoutPassword));
-        } catch {
-          const { password: _, ...adminWithoutPassword } = ADMIN_FALLBACK;
-          return NextResponse.json(sanitizeJsonPayload(adminWithoutPassword));
-        }
+      await recordAuditLog({
+        action: 'AUTH_LOGIN_FAIL',
+        resource: 'User',
+        details: { email: normalizedEmail, reason: 'not_found' },
+        ipAddress: ip,
+      });
+      return NextResponse.json({ error: 'Credenciales inválidas' }, { status: 401 });
+    }
+
+    const { valid, needsRehash } = await verifyPassword(rawPassword, user.password);
+    if (!valid) {
+      await recordAuditLog({
+        actor: { id: user.id, email: user.email, role_id: user.role_id },
+        action: 'AUTH_LOGIN_FAIL',
+        resource: 'User',
+        resourceId: user.id,
+        details: { reason: 'wrong_password' },
+        ipAddress: ip,
+      });
+      return NextResponse.json({ error: 'Credenciales inválidas' }, { status: 401 });
+    }
+
+    if ((user.status || '').toLowerCase() !== 'active') {
+      await recordAuditLog({
+        actor: { id: user.id, email: user.email, role_id: user.role_id },
+        action: 'AUTH_LOGIN_BLOCKED',
+        resource: 'User',
+        resourceId: user.id,
+        details: { status: user.status },
+        ipAddress: ip,
+      });
+      return NextResponse.json(
+        { error: 'Tu cuenta no está activa. Contacta al administrador.' },
+        { status: 403 }
+      );
+    }
+
+    // Transparently upgrade legacy plaintext or weaker hashes to scrypt on valid login
+    if (needsRehash) {
+      try {
+        const upgradedHash = await hashPassword(rawPassword);
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { password: upgradedHash },
+        });
+      } catch (rehashErr) {
+        console.warn('[LOGIN] Could not upgrade legacy hash:', rehashErr instanceof Error ? rehashErr.message : rehashErr);
       }
-
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
     }
 
-    const isAdminMaster =
-      normalizedEmail === ADMIN_FALLBACK.email &&
-      (rawPassword === ADMIN_FALLBACK.password || rawPassword === 'admin123');
+    const { token, sessionId } = await createSession(user.id, request);
 
-    if (user.password !== rawPassword && !isAdminMaster) {
-      return NextResponse.json({ error: 'Contraseña incorrecta' }, { status: 401 });
-    }
+    await recordAuditLog({
+      actor: { id: user.id, email: user.email, role_id: user.role_id },
+      action: 'AUTH_LOGIN_SUCCESS',
+      resource: 'Session',
+      resourceId: sessionId,
+      details: { upgradedHash: needsRehash },
+      ipAddress: ip,
+    });
 
     const { password: _, ...userWithoutPassword } = user;
-    return NextResponse.json(sanitizeJsonPayload(userWithoutPassword));
-  } catch (error: any) {
-    console.error('[LOGIN ERROR]:', error);
-    if (
-      normalizedEmail === ADMIN_FALLBACK.email &&
-      (rawPassword === ADMIN_FALLBACK.password || rawPassword === 'admin123')
-    ) {
-      const { password: _, ...adminWithoutPassword } = ADMIN_FALLBACK;
-      return NextResponse.json(sanitizeJsonPayload(adminWithoutPassword));
-    }
+    const response = NextResponse.json(sanitizeJsonPayload(userWithoutPassword));
+    return attachSessionCookie(response, token, request);
+  } catch (error) {
+    console.error('[LOGIN ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: `Error en el servidor: ${error.message || 'Error desconocido'}` },
+      { error: 'Error en el servidor al iniciar sesión' },
       { status: 500 }
     );
   }

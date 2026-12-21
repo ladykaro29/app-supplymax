@@ -30,6 +30,38 @@ model User {
   addresses      Address[]
   orders         Order[]
   reviews        Review[]
+  sessions       Session[]
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String?
+  actorRole  String?
+  action     String
+  resource   String
+  resourceId String?
+  details    String?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([action])
+  @@index([createdAt])
 }
 
 model Product {
@@ -91,23 +123,24 @@ model Review {
 }
 
 model Order {
-  id              String      @id @default(cuid())
-  userId          String
-  total           Float
-  totalVes        Float?      // Monto total en Bolívares según tasa BCV
-  bcvRate         Float?      // Tasa oficial BCV aplicada a la orden
-  customerName    String?     // Nombre y apellido del comprador
-  customerIdNumber String?    // Cédula del comprador
-  customerPhone   String?     // Teléfono del comprador
-  customerEmail   String?     // Correo electrónico
-  status          String      @default("PENDIENTE")
-  referralCode    String?
-  agency          String?
-  paymentRef      String?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  user            User        @relation(fields: [userId], references: [id])
-  items           OrderItem[]
+  id               String      @id @default(cuid())
+  userId           String
+  total            Float
+  totalVes         Float?      // Monto total en Bolívares según tasa BCV
+  bcvRate          Float?      // Tasa oficial BCV aplicada a la orden
+  customerName     String?     // Nombre y apellido del comprador
+  customerIdNumber String?     // Cédula del comprador
+  customerPhone    String?     // Teléfono del comprador
+  customerEmail    String?     // Correo electrónico
+  status           String      @default("PENDIENTE")
+  referralCode     String?
+  agency           String?
+  paymentRef       String?
+  paymentProofUrl  String?     // Ruta privada al comprobante (/api/private-files/receipts/...)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  user             User        @relation(fields: [userId], references: [id])
+  items            OrderItem[]
 }
 
 model OrderItem {

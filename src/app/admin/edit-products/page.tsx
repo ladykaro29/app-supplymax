@@ -132,6 +132,11 @@ function EditProductsContent() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
+  // AI Product Helper state
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiSuccess, setAiSuccess] = useState('');
+
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -160,7 +165,7 @@ function EditProductsContent() {
   }, [isMounted]);
 
   // Allowed Roles (case-insensitive check)
-  const allowedRoles = ['admin', 'administrador', 'subgerente', 'administrador de inventarios'];
+  const allowedRoles = ['admin', 'administrador', 'subgerente', 'administrador de inventarios', 'inventario'];
   
   const handleCreateNew = () => {
     setSelectedMargin(50);
@@ -170,6 +175,8 @@ function EditProductsContent() {
     setDiscountInput('');
     setUploadError('');
     setUploadSuccess('');
+    setAiError('');
+    setAiSuccess('');
     setCustomFlavor('');
     setCustomWeight('');
     setEditingProduct({ ...BLANK_PRODUCT });
@@ -250,6 +257,8 @@ function EditProductsContent() {
     setDiscountInput(product.discount ? String(product.discount) : '');
     setUploadError('');
     setUploadSuccess('');
+    setAiError('');
+    setAiSuccess('');
     setCustomFlavor('');
     setCustomWeight('');
     setEditingProduct({
@@ -284,6 +293,8 @@ function EditProductsContent() {
   };
 
   const closeModal = () => {
+    setAiError('');
+    setAiSuccess('');
     setEditingProduct(null);
   };
 
@@ -632,6 +643,88 @@ function EditProductsContent() {
       setUploadingImage(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (cameraInputRef.current) cameraInputRef.current.value = '';
+    }
+  };
+
+  const handleGenerateWithAI = async () => {
+    if (!editingProduct || generatingAi) return;
+
+    const GENERIC_PLACEHOLDERS = ['/protein.png', '/hoodie.png', '/creatine.png', '/amino.png', '/clothing.png', '/placeholder-product.png'];
+    const primaryImage = currentImagesList[0] || editingProduct.image || '';
+    const hasRealImage = Boolean(primaryImage) && !GENERIC_PLACEHOLDERS.includes(primaryImage.split('?')[0].toLowerCase());
+    const hasName = Boolean(editingProduct.name && editingProduct.name.trim());
+
+    if (!hasName && !hasRealImage) {
+      setAiError('Escribe el nombre del producto o sube una foto real primero para analizarlo con IA.');
+      setAiSuccess('');
+      return;
+    }
+
+    setGeneratingAi(true);
+    setAiError('');
+    setAiSuccess('');
+
+    try {
+      const payload: Record<string, string> = {
+        name: editingProduct.name || '',
+        category: editingProduct.category || '',
+        currentDescription: editingProduct.description || '',
+        weight: editingProduct.weight || '',
+        flavor: editingProduct.flavor || '',
+      };
+
+      if (hasRealImage) {
+        if (primaryImage.startsWith('data:image/')) {
+          const mimeMatch = primaryImage.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+          payload.imageBase64 = primaryImage;
+          if (mimeMatch) payload.mimeType = mimeMatch[1];
+        } else {
+          payload.imageUrl = primaryImage;
+        }
+      }
+
+      const res = await fetch('/api/ai/product-helper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'No se pudo generar la ficha con IA.');
+      }
+
+      const s = data?.suggestion;
+      if (!s) {
+        throw new Error('Respuesta vacía de Gemini IA.');
+      }
+
+      setEditingProduct((prev) => {
+        if (!prev) return null;
+        const shouldReplaceName = !prev.name.trim() || prev.name.trim().length < 6;
+        return {
+          ...prev,
+          name: shouldReplaceName && s.name ? s.name : prev.name,
+          category: s.category || prev.category,
+          goal: s.goal || prev.goal,
+          description: s.description || prev.description,
+          portions: s.portions !== undefined ? s.portions : prev.portions,
+          flavor: s.flavor !== undefined && s.flavor !== '' ? s.flavor : prev.flavor,
+          weight: s.weight !== undefined && s.weight !== '' ? s.weight : prev.weight,
+          durationInDays: s.durationInDays !== undefined && s.durationInDays !== '' ? s.durationInDays : prev.durationInDays,
+          sizes: s.category === 'Ropa' && Array.isArray(s.sizes) && s.sizes.length > 0 ? s.sizes : prev.sizes,
+        };
+      });
+
+      setAiSuccess(
+        s.usedImage
+          ? `¡Ficha autocompletada analizando tu foto! (${data.model || 'Gemini IA'}) — Revisa y guarda.`
+          : `¡Ficha autocompletada con éxito! (${data.model || 'Gemini IA'}) — Revisa y guarda.`
+      );
+    } catch (err: any) {
+      setAiError(err?.message || 'Error al conectar con Gemini IA.');
+    } finally {
+      setGeneratingAi(false);
     }
   };
 
@@ -1085,6 +1178,28 @@ function EditProductsContent() {
                   placeholder="Ej: Creatina Micronizada 100% Pura Creapure"
                   required
                 />
+              </div>
+
+              {/* AI Product Helper Bar */}
+              <div className={styles.aiHelperCard}>
+                <div className={styles.aiHelperInfo}>
+                  <span className={styles.aiHelperTitle}>
+                    ✨ Asistente IA Gemini — Autocompletar Ficha (Texto o Foto)
+                  </span>
+                  <span className={styles.aiHelperDesc}>
+                    Analiza el nombre o la foto de portada para rellenar categoría, etiqueta, descripción, sabores, peso, duración y tallas. Mantiene intactos tus precios y stock.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={styles.aiHelperBtn}
+                  onClick={handleGenerateWithAI}
+                  disabled={generatingAi}
+                >
+                  {generatingAi ? '⏳ Analizando...' : '✨ Autocompletar con IA'}
+                </button>
+                {aiSuccess && <div className={styles.aiHelperSuccess}>{aiSuccess}</div>}
+                {aiError && <div className={styles.aiHelperError}>⚠️ {aiError}</div>}
               </div>
 
               <div className={styles.priceGrid}>

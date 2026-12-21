@@ -1,61 +1,89 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { ensureDatabaseSchema, sanitizeJsonPayload } from '@/lib/dbInit';
+import { attachSessionCookie, createSession } from '@/lib/auth';
+import { hashPassword, validatePasswordStrength } from '@/lib/password';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rateLimit';
+import { recordAuditLog } from '@/lib/audit';
+
+export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`register:${ip}`, 5, 15 * 60 * 1000);
+  if (!rl.allowed) return rateLimitResponse(rl.retryAfterSeconds);
+
   try {
     await ensureDatabaseSchema();
 
-    const body = await request.json();
-    const { name, email, password, role_id, phone, idNumber, newsletter } = body;
+    const body = await request.json().catch(() => null);
+    const name = String(body?.name || '').trim();
+    const normalizedEmail = String(body?.email || '').trim().toLowerCase();
+    const rawPassword = String(body?.password || '');
+    const phone = body?.phone ? String(body.phone).trim().slice(0, 40) : null;
+    const idNumber = body?.idNumber ? String(body.idNumber).trim().slice(0, 40) : null;
+    const newsletter = typeof body?.newsletter === 'boolean' ? body.newsletter : true;
 
-    if (!name || !email || !password) {
+    if (!name || !normalizedEmail || !rawPassword) {
       return NextResponse.json({ error: 'Todos los campos son obligatorios' }, { status: 400 });
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return NextResponse.json({ error: 'El correo electrónico no es válido.' }, { status: 400 });
+    }
+
+    const strength = validatePasswordStrength(rawPassword);
+    if (!strength.valid) {
+      return NextResponse.json({ error: strength.error }, { status: 400 });
+    }
 
     const existingUser = await prisma.user.findUnique({
       where: { email: normalizedEmail },
+      select: { id: true },
     });
 
     if (existingUser) {
-      return NextResponse.json({ error: 'El email ya está registrado' }, { status: 400 });
+      return NextResponse.json({ error: 'El email ya está registrado' }, { status: 409 });
     }
 
-    let user: any;
-    try {
-      user = await prisma.user.create({
-        data: {
-          name: String(name).trim(),
-          email: normalizedEmail,
-          password: String(password),
-          phone: phone ? String(phone).trim() : null,
-          idNumber: idNumber ? String(idNumber).trim() : null,
-          newsletter: typeof newsletter === 'boolean' ? newsletter : true,
-          role_id: role_id || 'User',
-          status: role_id === 'Coach' || role_id === 'Influencer' ? 'Pending' : 'Active',
-        },
-      });
-    } catch (innerErr: any) {
-      console.warn('[REGISTER FALLBACK] Retrying with minimal user fields:', innerErr?.message);
-      user = await prisma.user.create({
-        data: {
-          name: String(name).trim(),
-          email: normalizedEmail,
-          password: String(password),
-          role_id: role_id || 'User',
-          status: role_id === 'Coach' || role_id === 'Influencer' ? 'Pending' : 'Active',
-        },
-      });
-    }
+    const passwordHash = await hashPassword(rawPassword);
+
+    // SECURITY: Always enforce lowest-privilege role on public registration.
+    // Ignore any role_id / status sent by the client.
+    const user = await prisma.user.create({
+      data: {
+        name: name.slice(0, 120),
+        email: normalizedEmail,
+        password: passwordHash,
+        phone,
+        idNumber,
+        newsletter,
+        role_id: 'User',
+        status: 'Active',
+      },
+      include: {
+        addresses: true,
+      },
+    });
+
+    const { token, sessionId } = await createSession(user.id, request);
+
+    await recordAuditLog({
+      actor: { id: user.id, email: user.email, role_id: user.role_id },
+      action: 'USER_REGISTERED',
+      resource: 'User',
+      resourceId: user.id,
+      details: { sessionId },
+      ipAddress: ip,
+    });
 
     const { password: _, ...userWithoutPassword } = user;
-    return NextResponse.json(sanitizeJsonPayload(userWithoutPassword));
-  } catch (error: any) {
-    console.error('Registration error:', error);
+    const response = NextResponse.json(sanitizeJsonPayload(userWithoutPassword), { status: 201 });
+    return attachSessionCookie(response, token, request);
+  } catch (error) {
+    console.error('[REGISTER ERROR]:', error instanceof Error ? error.message : error);
     return NextResponse.json(
-      { error: error?.message || 'Error en el servidor al registrar' },
+      { error: 'Error en el servidor al registrar' },
       { status: 500 }
     );
   }
